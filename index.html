@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>Rekomendasi Tanaman</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-green-50 min-h-screen">
+<div class="max-w-4xl mx-auto p-4">
+
+  <h1 class="text-2xl font-bold mb-2">🌱 Rekomendasi Tanaman</h1>
+  <p class="text-sm text-gray-600 mb-4">
+    Harga Prediksi • Cuaca • Estimasi Untung (SAW)
+  </p>
+
+  <div id="info" class="bg-white p-4 rounded shadow mb-4"></div>
+  <div id="result"></div>
+
+</div>
+
+<script>
+/* =========================
+   DATA TANAMAN
+========================= */
+const plants = [
+  { name:"Cabai Merah Keriting", idealTemp:[24,32], harvestDays:75 },
+  { name:"Cabai Merah Besar", idealTemp:[24,32], harvestDays:80 },
+  { name:"Cabai Rawit Hijau", idealTemp:[25,33], harvestDays:70 },
+  { name:"Cabai Rawit Merah", idealTemp:[25,33], harvestDays:75 },
+  { name:"Bawang Merah", idealTemp:[22,30], harvestDays:60 },
+  { name:"Bawang Putih", idealTemp:[18,28], harvestDays:90 }
+];
+
+/* =========================
+   BIAYA PRODUKSI (Rp/ha)
+========================= */
+const productionCost = {
+  "Cabai Merah Keriting": 18000000,
+  "Cabai Merah Besar": 18500000,
+  "Cabai Rawit Hijau": 16000000,
+  "Cabai Rawit Merah": 16500000,
+  "Bawang Merah": 20000000,
+  "Bawang Putih": 22000000
+};
+
+const productionKg = 1000;
+
+/* =========================
+   NORMALISASI
+========================= */
+function normalizeProvince(name){
+  return name.toLowerCase()
+    .replace("provinsi","")
+    .replace("province","")
+    .trim()
+    .replace(/\b\w/g, c => c.toUpperCase());
+}
+
+/* =========================
+   AMBIL CUACA
+========================= */
+async function fetchWeather(lat, lon){
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,precipitation`;
+  const res = await fetch(url);
+  const data = await res.json();
+  return {
+    temp: data.current.temperature_2m,
+    rain: data.current.precipitation
+  };
+}
+
+/* =========================
+   LOAD CSV
+========================= */
+async function loadCSV(){
+  const res = await fetch("data/harga.csv");
+  const text = await res.text();
+  const rows = text.trim().split("\n").slice(1);
+  return rows.map(r=>{
+    const [tanggal, provinsi, komoditas, harga] = r.split(";");
+    return {
+      tanggal,
+      provinsi: normalizeProvince(provinsi),
+      komoditas: komoditas.trim(),
+      harga: parseInt(harga)
+    };
+  });
+}
+
+/* =========================
+   PREDIKSI HARGA
+========================= */
+function predictPrice(data){
+  if(data.length === 0) return 0;
+  const last = data.slice(-12);
+  return Math.round(last.reduce((s,d)=>s+d.harga,0)/last.length);
+}
+
+/* =========================
+   SCORING
+========================= */
+function scoreTemp(t, ideal){
+  if(t>=ideal[0] && t<=ideal[1]) return 1;
+  if(t>=ideal[0]-3 && t<=ideal[1]+3) return 0.7;
+  return 0.4;
+}
+
+function scoreRain(r){
+  if(r>=5 && r<=20) return 1;
+  if(r<5 || r>30) return 0.5;
+  return 0.8;
+}
+
+/* =========================
+   SAW
+========================= */
+const weights = {
+  price:0.35,
+  temp:0.2,
+  rain:0.15,
+  harvest:0.1,
+  profit:0.2
+};
+
+function calculateSAW(data, weather){
+  const maxPrice = Math.max(...data.map(d=>d.price));
+  const maxProfit = Math.max(...data.map(d=>d.profit));
+  const maxHarvest = Math.max(...data.map(d=>d.harvestDays));
+
+  return data.map(d=>{
+    const score =
+      weights.price*(d.price/maxPrice) +
+      weights.temp*scoreTemp(weather.temp, d.idealTemp) +
+      weights.rain*scoreRain(weather.rain) +
+      weights.harvest*(1-d.harvestDays/maxHarvest) +
+      weights.profit*(d.profit/maxProfit);
+    return {...d, score};
+  }).sort((a,b)=>b.score-a.score);
+}
+
+/* =========================
+   MAIN
+========================= */
+navigator.geolocation.getCurrentPosition(async pos=>{
+  const lat = pos.coords.latitude;
+  const lon = pos.coords.longitude;
+
+  const geo = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
+  const geoData = await geo.json();
+  const province = normalizeProvince(geoData.address.state);
+
+  const weather = await fetchWeather(lat, lon);
+  const csv = await loadCSV();
+
+  const filtered = csv.filter(d=>d.provinsi === province);
+
+  const plantData = plants.map(p=>{
+    const d = filtered.filter(f=>f.komoditas===p.name);
+    const price = predictPrice(d);
+    const profit = price*productionKg - (productionCost[p.name]||0);
+    return {...p, price, profit};
+  });
+
+  const result = calculateSAW(plantData, weather);
+
+  document.getElementById("info").innerHTML = `
+    <b>Provinsi:</b> ${province}<br>
+    <b>Suhu:</b> ${weather.temp} °C<br>
+    <b>Curah Hujan:</b> ${weather.rain} mm
+  `;
+
+  document.getElementById("result").innerHTML = result.map((r,i)=>`
+    <div class="bg-white p-4 mb-3 rounded shadow ${i===0?'border-2 border-green-500':''}">
+      <b>${r.name} ${i===0?'⭐':''}</b><br>
+      Harga Prediksi: Rp ${r.price.toLocaleString()}<br>
+      Waktu Panen: ${r.harvestDays} hari<br>
+      Estimasi Untung: <span class="${r.profit>0?'text-green-600':'text-red-600'}">
+        Rp ${r.profit.toLocaleString()}
+      </span><br>
+      Skor SAW: ${r.score.toFixed(3)}
+    </div>
+  `).join("");
+});
+</script>
+</body>
+</html>
